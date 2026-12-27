@@ -193,18 +193,25 @@
     .nav-tab.active { background: var(--accent); color: #fff; }
     .fab { width: 46px; height: 46px; border-radius: 50%; border: none; background: var(--surface-elevated); color: var(--text-primary); font-size: 1.5rem; margin: 0 8px; cursor: pointer; box-shadow: var(--shadow-light), var(--shadow-dark); }
 
-    .modal-backdrop { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.48); align-items: center; justify-content: center; padding: 16px; z-index: 50; }
+    .modal-backdrop { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.52); align-items: center; justify-content: center; padding: 16px; z-index: 50; }
+    #pinModal { z-index: 90; }
     .modal { background: var(--surface-elevated); color: var(--text-primary); width: 100%; max-width: 440px; border-radius: 22px; padding: 22px; max-height: 90vh; overflow-y: auto; }
-    .modal h2 { font-size: 1.12rem; margin-bottom: 14px; }
+    .modal h2 { font-size: 1.12rem; margin-bottom: 10px; }
+    .modal p.hint { font-size: 0.84rem; color: var(--text-secondary); margin-bottom: 12px; }
     .field { margin-bottom: 12px; }
     .field label { display: block; font-size: 0.82rem; color: var(--text-secondary); margin-bottom: 6px; }
-    .field select, .field input[type="file"], .field input[type="date"], .field input[type="text"] { width: 100%; padding: 10px 12px; border-radius: 12px; border: 1px solid #cbd5e1; background: var(--bg); color: var(--text-primary); }
+    .field select, .field input[type="file"], .field input[type="date"], .field input[type="text"], .field input[type="password"] {
+      width: 100%; padding: 10px 12px; border-radius: 12px; border: 1px solid #cbd5e1;
+      background: var(--bg); color: var(--text-primary);
+    }
     .checkbox-row { display: flex; align-items: center; gap: 8px; font-size: 0.84rem; color: var(--text-primary); margin-bottom: 12px; cursor: pointer; }
     .checkbox-row input { width: 16px; height: 16px; }
     .modal-actions { display: flex; gap: 10px; margin-top: 16px; }
     .btn { flex: 1; padding: 11px; border-radius: 12px; border: none; font-weight: 600; cursor: pointer; }
     .btn-primary { background: var(--accent); color: #fff; }
     .btn-secondary { background: var(--bg); color: var(--text-primary); }
+
+    body.locked .app { filter: blur(8px); pointer-events: none; user-select: none; }
 
     .app[data-layout="tablet"] .grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
     .app[data-layout="tablet"] .file-list.active-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -233,7 +240,7 @@
     .app[data-layout="tablet"] .card { min-height: 108px; padding: 14px; }
   </style>
 </head>
-<body>
+<body class="locked">
   <div class="app" id="appRoot" data-layout="mobile">
     <aside class="sidebar">
       <div class="header">
@@ -252,7 +259,7 @@
       <div class="greeting">
         <small>
           <span id="greetingTime">Selamat siang</span>
-          <span id="syncLabel">Memuat...</span>
+          <span id="syncLabel">Terkunci</span>
         </small>
         <h1>IQBAL JADID</h1>
       </div>
@@ -284,6 +291,23 @@
         <button class="nav-tab" id="tabAll">Semua</button>
       </div>
     </main>
+  </div>
+
+  <!-- Modal PIN (Akses Halaman / Lihat / Unggah / Edit) -->
+  <div class="modal-backdrop" id="pinModal" style="display:flex;">
+    <div class="modal">
+      <h2 id="pinTitle">Verifikasi PIN</h2>
+      <p class="hint" id="pinHint">Masukkan PIN untuk membuka JADID'S ARCHIVES.</p>
+      <div class="field">
+        <label>PIN</label>
+        <input type="password" id="pinInput" inputmode="numeric" autocomplete="off" placeholder="Masukkan PIN" />
+      </div>
+      <div id="pinStatus" style="font-size:0.82rem;color:#b91c1c;min-height:18px;"></div>
+      <div class="modal-actions">
+        <button class="btn btn-secondary" id="pinCancelBtn" style="display:none;">Batal</button>
+        <button class="btn btn-primary" id="pinConfirmBtn">Lanjutkan</button>
+      </div>
+    </div>
   </div>
 
   <!-- Modal Upload -->
@@ -340,8 +364,9 @@
   </div>
 
   <script>
-    const API_URL = 'https://script.google.com/macros/s/AKfycbyJHQG-ry4emKdgSI2DTfSnl15Ep0ItPqqxD8IeWJ5FWQzpwh182wD_ryzzSPgPh0pO8A/exec';
+    const API_URL = 'https://script.google.com/macros/library/d/1GnQ-mx1blfQBn2qob9uk89BNaEkGB7trRz4-LnF0T4DpmJYuv-KcWN17/18';
     const CACHE_KEY = 'jadids_archives_cache_v1';
+    const CLIENT_KEY_STORAGE = 'jadids_client_key_v1';
     const MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
 
     const ID_CARD_SVG = `
@@ -368,12 +393,27 @@
     let archiveState = { counts: {}, files: [] };
     let activeFilter = null;
     let activeExpiryFilter = 'all';
+    let isPageUnlocked = false;
+    let pendingPinResolver = null;
+    let pendingPinRejecter = null;
+
+    function getClientKey() {
+      try {
+        let key = localStorage.getItem(CLIENT_KEY_STORAGE);
+        if (!key) {
+          key = 'ck_' + Math.random().toString(36).slice(2, 12);
+          localStorage.setItem(CLIENT_KEY_STORAGE, key);
+        }
+        return key;
+      } catch (e) {
+        return 'default';
+      }
+    }
 
     function readLocalCache() {
       try {
         const raw = localStorage.getItem(CACHE_KEY);
-        if (!raw) return null;
-        return JSON.parse(raw);
+        return raw ? JSON.parse(raw) : null;
       } catch (e) { return null; }
     }
 
@@ -383,19 +423,44 @@
       } catch (e) {}
     }
 
-    async function apiGet(action, forceRefresh = false) {
-      const url = `${API_URL}?action=${encodeURIComponent(action)}${forceRefresh ? '&refresh=1' : ''}`;
+    function askPin({ title, hint, allowCancel }) {
+      return new Promise((resolve, reject) => {
+        pendingPinResolver = resolve;
+        pendingPinRejecter = reject;
+
+        const modal = document.getElementById('pinModal');
+        const input = document.getElementById('pinInput');
+        const cancelBtn = document.getElementById('pinCancelBtn');
+        document.getElementById('pinTitle').textContent = title || 'Verifikasi PIN';
+        document.getElementById('pinHint').textContent = hint || 'Masukkan PIN untuk melanjutkan.';
+        document.getElementById('pinStatus').textContent = '';
+        cancelBtn.style.display = allowCancel ? 'block' : 'none';
+        input.value = '';
+        modal.style.display = 'flex';
+        setTimeout(() => input.focus(), 50);
+      });
+    }
+
+    function closePinModal() {
+      document.getElementById('pinModal').style.display = 'none';
+      pendingPinResolver = null;
+      pendingPinRejecter = null;
+    }
+
+    async function apiGet(action, pin, forceRefresh = false) {
+      const ck = encodeURIComponent(getClientKey());
+      const url = `${API_URL}?action=${encodeURIComponent(action)}&pin=${encodeURIComponent(pin)}&clientKey=${ck}${forceRefresh ? '&refresh=1' : ''}`;
       const res = await fetch(url, { method: 'GET' });
       const json = await res.json();
       if (!json.ok) throw new Error(json.error || 'Gagal memuat data.');
       return json.data;
     }
 
-    async function apiPost(action, payload) {
+    async function apiPost(action, payload, pin) {
       const res = await fetch(API_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({ action, payload })
+        body: JSON.stringify({ action, payload, pin, clientKey: getClientKey() })
       });
       const json = await res.json();
       if (!json.ok) throw new Error(json.error || 'Gagal memproses permintaan.');
@@ -434,68 +499,8 @@
       return { key: 'ok', text: 'Berlaku s/d ' + file.expiryDate, cls: 'expiry-ok' };
     }
 
-    function init() {
-      applyContainerLayout();
-      window.addEventListener('resize', applyContainerLayout);
-      if (typeof ResizeObserver !== 'undefined') new ResizeObserver(applyContainerLayout).observe(document.body);
-
-      const hour = new Date().getHours();
-      document.getElementById('greetingTime').textContent =
-        hour < 11 ? 'Selamat pagi' : hour < 15 ? 'Selamat siang' : hour < 19 ? 'Selamat sore' : 'Selamat malam';
-
-      const select = document.getElementById('uploadCategory');
-      CATEGORY_META.forEach(c => {
-        const opt = document.createElement('option');
-        opt.value = c.name; opt.textContent = c.name;
-        select.appendChild(opt);
-      });
-
-      syncExpiryToggle('uploadNoExpiry', 'uploadExpiry');
-      syncExpiryToggle('editNoExpiry', 'editExpiry');
-
-      // Render instan dari cache lokal sebelum fetch API selesai
-      const cached = readLocalCache();
-      if (cached && cached.data) {
-        archiveState = cached.data;
-        renderGrid();
-        document.getElementById('syncLabel').textContent = 'Cache';
-      } else {
-        renderGrid();
-      }
-
-      loadData(false);
-    }
-
-    function syncExpiryToggle(checkboxId, dateInputId) {
-      const cb = document.getElementById(checkboxId);
-      const input = document.getElementById(dateInputId);
-      const apply = () => { input.disabled = cb.checked; if (cb.checked) input.value = ''; };
-      cb.onchange = apply;
-      apply();
-    }
-
-    async function loadData(forceRefresh = false) {
-      const btn = document.getElementById('refreshBtn');
-      const syncLabel = document.getElementById('syncLabel');
-      btn.classList.add('spinning');
-      syncLabel.textContent = 'Sinkron...';
-
-      try {
-        const fresh = await apiGet('getArchiveData', forceRefresh);
-        archiveState = fresh;
-        writeLocalCache(fresh);
-        renderGrid();
-        if (document.getElementById('fileList').classList.contains('active-list')) renderFiles();
-        syncLabel.textContent = 'Terupdate';
-      } catch (err) {
-        syncLabel.textContent = 'Offline/Gagal';
-        if (!Object.keys(archiveState.counts).length) {
-          document.getElementById('homeGrid').innerHTML =
-            '<div style="grid-column:1/-1;text-align:center;color:var(--text-secondary);padding:20px;">Gagal memuat data API: ' + escapeHtml(err.message) + '</div>';
-        }
-      } finally {
-        btn.classList.remove('spinning');
-      }
+    function escapeHtml(str) {
+      return String(str || '').replace(/[&<>"']/g, s => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[s]));
     }
 
     function renderGrid() {
@@ -559,7 +564,7 @@
             </div>
           </div>
           <div class="file-actions">
-            <a class="action-link" href="${f.viewUrl}" target="_blank" rel="noopener">Lihat</a>
+            <button class="action-link" type="button" onclick="handleViewFile('${escapeHtml(f.viewUrl)}')">Lihat</button>
             <a class="action-link primary" href="${f.downloadUrl}" target="_blank" rel="noopener" download>Unduh</a>
             <button class="action-btn" type="button" onclick="openEditModal('${f.id}')">Edit</button>
           </div>
@@ -568,9 +573,81 @@
       });
     }
 
-    function escapeHtml(str) {
-      return String(str || '').replace(/[&<>"']/g, s => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[s]));
+    async function unlockAndLoad() {
+      const syncLabel = document.getElementById('syncLabel');
+      while (!isPageUnlocked) {
+        try {
+          const pin = await askPin({
+            title: 'Akses Arsip',
+            hint: 'Masukkan PIN untuk membuka JADID\'S ARCHIVES.',
+            allowCancel: false
+          });
+          syncLabel.textContent = 'Verifikasi...';
+          const fresh = await apiGet('getArchiveData', pin, false);
+          archiveState = fresh;
+          writeLocalCache(fresh);
+          isPageUnlocked = true;
+          closePinModal();
+          document.body.classList.remove('locked');
+          renderGrid();
+          syncLabel.textContent = 'Terupdate';
+        } catch (err) {
+          if (err && err.message === 'CANCELLED') continue;
+          const statusEl = document.getElementById('pinStatus');
+          statusEl.textContent = (err && err.message) || 'PIN tidak valid.';
+          syncLabel.textContent = 'Terkunci';
+        }
+      }
     }
+
+    async function loadData(forceRefresh = false) {
+      if (!isPageUnlocked) return;
+      const btn = document.getElementById('refreshBtn');
+      const syncLabel = document.getElementById('syncLabel');
+      btn.classList.add('spinning');
+      syncLabel.textContent = 'Sinkron...';
+
+      try {
+        const pin = await askPin({
+          title: 'Konfirmasi PIN',
+          hint: 'Masukkan PIN untuk menyinkronkan ulang data Drive.',
+          allowCancel: true
+        });
+        const fresh = await apiGet('getArchiveData', pin, forceRefresh);
+        archiveState = fresh;
+        writeLocalCache(fresh);
+        closePinModal();
+        renderGrid();
+        if (document.getElementById('fileList').classList.contains('active-list')) renderFiles();
+        syncLabel.textContent = 'Terupdate';
+      } catch (err) {
+        if (err && err.message === 'CANCELLED') {
+          closePinModal();
+          syncLabel.textContent = 'Dibatalkan';
+        } else {
+          document.getElementById('pinStatus').textContent = err.message || 'Gagal sinkron.';
+          syncLabel.textContent = 'Gagal';
+        }
+      } finally {
+        btn.classList.remove('spinning');
+      }
+    }
+
+    window.handleViewFile = async function(viewUrl) {
+      try {
+        const pin = await askPin({
+          title: 'Konfirmasi Lihat Dokumen',
+          hint: 'Masukkan PIN untuk membuka dokumen di Google Drive.',
+          allowCancel: true
+        });
+        await apiPost('verifyViewPin', {}, pin);
+        closePinModal();
+        window.open(viewUrl, '_blank', 'noopener');
+      } catch (err) {
+        if (err && err.message === 'CANCELLED') closePinModal();
+        else document.getElementById('pinStatus').textContent = err.message || 'PIN salah.';
+      }
+    };
 
     function setNavState(mode) {
       const isHome = mode === 'home';
@@ -629,30 +706,33 @@
       if (!noExpiry && !expiryDate) { status.textContent = 'Isi tanggal masa berlaku atau centang "Dokumen tidak memiliki masa berlaku".'; return; }
 
       submitEditBtn.disabled = true;
-      status.textContent = 'Menyimpan perubahan...';
+      status.textContent = 'Menunggu konfirmasi PIN...';
       try {
-        await apiPost('updateDocumentMetadata', { fileId, newName, noExpiry, expiryDate });
+        const pin = await askPin({
+          title: 'Konfirmasi Edit Dokumen',
+          hint: 'Masukkan PIN untuk menyimpan perubahan dokumen.',
+          allowCancel: true
+        });
+        status.textContent = 'Menyimpan perubahan...';
+        await apiPost('updateDocumentMetadata', { fileId, newName, noExpiry, expiryDate }, pin);
+        closePinModal();
         status.textContent = 'Tersimpan!';
-        await loadData(true);
+        const fresh = await apiGet('getArchiveData', pin, true);
+        archiveState = fresh;
+        writeLocalCache(fresh);
+        renderGrid();
+        renderFiles();
         setTimeout(() => { editModal.style.display = 'none'; status.textContent = ''; }, 700);
       } catch (err) {
-        status.textContent = 'Gagal: ' + err.message;
+        if (err && err.message === 'CANCELLED') {
+          closePinModal();
+          status.textContent = 'Dibatalkan.';
+        } else {
+          status.textContent = 'Gagal: ' + err.message;
+        }
       } finally {
         submitEditBtn.disabled = false;
       }
-    };
-
-    document.getElementById('refreshBtn').onclick = () => loadData(true);
-    document.getElementById('tabHome').onclick = showHomeTab;
-    document.getElementById('deskTabHome').onclick = showHomeTab;
-    document.getElementById('tabAll').onclick = () => showFilesTab(null);
-    document.getElementById('deskTabAll').onclick = () => showFilesTab(null);
-    document.getElementById('searchInput').oninput = () => showFilesTab(activeFilter);
-
-    document.getElementById('themeBtn').onclick = () => {
-      const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
-      document.documentElement.setAttribute('data-theme', isDark ? 'light' : 'dark');
-      document.getElementById('themeBtn').textContent = isDark ? '☀️' : '🌙';
     };
 
     const modal = document.getElementById('uploadModal');
@@ -685,27 +765,109 @@
       }
 
       submitBtn.disabled = true;
-      status.textContent = 'Mengunggah ke Google Drive...';
+      status.textContent = 'Menunggu konfirmasi PIN...';
       const reader = new FileReader();
       reader.onload = async function(e) {
         const base64Data = e.target.result.split(',')[1];
         try {
+          const pin = await askPin({
+            title: 'Konfirmasi Unggah Dokumen',
+            hint: 'Masukkan PIN untuk mengunggah berkas ke Google Drive.',
+            allowCancel: true
+          });
+          status.textContent = 'Mengunggah ke Google Drive...';
           await apiPost('uploadFileToDrive', {
             category, fileName: file.name, mimeType: file.type || 'application/octet-stream',
             base64Data, noExpiry, expiryDate
-          });
+          }, pin);
+          closePinModal();
           status.textContent = 'Berhasil diunggah!';
           fileInput.value = '';
-          await loadData(true);
+          const fresh = await apiGet('getArchiveData', pin, true);
+          archiveState = fresh;
+          writeLocalCache(fresh);
+          renderGrid();
+          if (document.getElementById('fileList').classList.contains('active-list')) renderFiles();
           setTimeout(() => { modal.style.display = 'none'; status.textContent = ''; }, 800);
         } catch (err) {
-          status.textContent = 'Gagal: ' + err.message;
+          if (err && err.message === 'CANCELLED') {
+            closePinModal();
+            status.textContent = 'Dibatalkan.';
+          } else {
+            status.textContent = 'Gagal: ' + err.message;
+          }
         } finally {
           submitBtn.disabled = false;
         }
       };
       reader.readAsDataURL(file);
     };
+
+    document.getElementById('pinConfirmBtn').onclick = () => {
+      const val = document.getElementById('pinInput').value.trim();
+      if (!val) {
+        document.getElementById('pinStatus').textContent = 'PIN wajib diisi.';
+        return;
+      }
+      if (pendingPinResolver) pendingPinResolver(val);
+    };
+
+    document.getElementById('pinInput').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') document.getElementById('pinConfirmBtn').click();
+    });
+
+    document.getElementById('pinCancelBtn').onclick = () => {
+      if (pendingPinRejecter) pendingPinRejecter(new Error('CANCELLED'));
+    };
+
+    document.getElementById('refreshBtn').onclick = () => loadData(true);
+    document.getElementById('tabHome').onclick = showHomeTab;
+    document.getElementById('deskTabHome').onclick = showHomeTab;
+    document.getElementById('tabAll').onclick = () => showFilesTab(null);
+    document.getElementById('deskTabAll').onclick = () => showFilesTab(null);
+    document.getElementById('searchInput').oninput = () => showFilesTab(activeFilter);
+
+    document.getElementById('themeBtn').onclick = () => {
+      const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+      document.documentElement.setAttribute('data-theme', isDark ? 'light' : 'dark');
+      document.getElementById('themeBtn').textContent = isDark ? '☀️' : '🌙';
+    };
+
+    function syncExpiryToggle(checkboxId, dateInputId) {
+      const cb = document.getElementById(checkboxId);
+      const input = document.getElementById(dateInputId);
+      const apply = () => { input.disabled = cb.checked; if (cb.checked) input.value = ''; };
+      cb.onchange = apply;
+      apply();
+    }
+
+    function init() {
+      applyContainerLayout();
+      window.addEventListener('resize', applyContainerLayout);
+      if (typeof ResizeObserver !== 'undefined') new ResizeObserver(applyContainerLayout).observe(document.body);
+
+      const hour = new Date().getHours();
+      document.getElementById('greetingTime').textContent =
+        hour < 11 ? 'Selamat pagi' : hour < 15 ? 'Selamat siang' : hour < 19 ? 'Selamat sore' : 'Selamat malam';
+
+      const select = document.getElementById('uploadCategory');
+      CATEGORY_META.forEach(c => {
+        const opt = document.createElement('option');
+        opt.value = c.name; opt.textContent = c.name;
+        select.appendChild(opt);
+      });
+
+      syncExpiryToggle('uploadNoExpiry', 'uploadExpiry');
+      syncExpiryToggle('editNoExpiry', 'editExpiry');
+
+      const cached = readLocalCache();
+      if (cached && cached.data) {
+        archiveState = cached.data;
+        renderGrid();
+      }
+
+      unlockAndLoad();
+    }
 
     init();
   </script>
